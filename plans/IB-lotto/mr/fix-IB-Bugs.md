@@ -1,0 +1,139 @@
+# fix/IB-Bugs → staging
+
+## 6f5ea5b fix: [IB-528] cap PH bet amount inputs at play style maxBet
+- 日期：2026-12-17
+- 改了什麼：
+  - IB-528：PH 版 4D/3D/2D/1D、魚蝦蟹的金額欄位依玩法 maxBet 擋上限，超過直接改成 maxBet、不跳提示（跟 FanTan / Keno 一致），maxBet 以內的小數保留。
+  - `src/utils/format.js`：新增 `capToMaxBet`（保留小數；maxBet 為 null / 空字串 / 非正數時不限）。
+  - `bet-cart.vue`（桌機購物車、手機抽屜共用）：每注輸入、+/-、批次金額都夾在 maxBet；輸入框已經是 maxBet 又打更大的數字時，手動寫回輸入框。批次金額的上限是購物車裡最大的 maxBet，每注再各自夾。
+  - `bet-summary.vue`：Stake 欄改成 `:value` + `@input`，非 Keno 夾在目前玩法的 maxBet；摘要的每注金額跟送單用同一套上限（注單有自己的 playStyle 就只看它）。
+  - `index.vue`：送單的 `getCombinationAmount` 對非 locked、非注區驅動的注最後再夾一次。
+  - `useBetPlace.js`：Single Advance `號碼@金額` 超過 maxBet 算不合法，由既有的「N 筆不合法」整批擋下，不改玩家寫的金額。
+- 影響範圍：只有 PH 版投注頁（`src/views/game/ph/`）。FanTan / Keno Combinations 的上限邏輯沒改；Keno Pick 桌機 Stake 欄行為不變，但摘要與送單現在每注都會夾在 maxBet。非 PH 版沒動。
+- 測試結果：
+  - 環境：localhost:5555 dev server（PH 模式），桌機寬度 1568；Lao Lotto（4D/3D 上限 100、2D 500、1D Position 500、1D Any 10000、魚蝦蟹 10000）、Beijing Keno
+  - 4D Exact Regular 購物車：每注輸入 999999 → 100，Total Amount 100、Prize 891000.00
+  - 4D 購物車：+ 停在 100；− → 99；輸入 10.5 → 保留 10.5，Prize 93555.00
+  - 4D 購物車：用 JS 貼上 1.231123123123e21 → 100（逐字打字會先被兩位小數規則截成 1.23）
+  - 4D 購物車：已是 100 時在後面再打 0（1000）→ 輸入框回到 100，Total 100
+  - 4D 批次金額：輸入 999999 → 100、每注 100；再按 + → 仍是 100
+  - 1D Position（2 注）Stake：輸入 999999 → 500，Total Bet 1000、Will Win 8910.00；已是 500 再打 9 → 仍是 500；輸入 20.75 → 保留，Total 41.5
+  - 魚蝦蟹購物車（2 注）：1.23e21 → 10000；15000 → 10000；9999.99 → 保留；批次 50000 → 10000、每注 10000
+  - Exact 4D(Single) Advance：只輸入 `1234@500` → Bets 0、Confirm 不能按；`1234@500` + `5678@50` → invalidCount = 1，只有 5678@50 是有效注（送單時由 index.vue 的 invalidCount 檢查擋下，未實際按送出）
+  - review 修正後重測 1D Position Stake：999999 → 500（Total 1000）、12.5 → 保留（Total 25）
+  - 回歸：FanTan Big 購物車 99999 → 10000、25 → 25，跟原本一樣
+  - 回歸：Beijing Keno Pick 1（上限 5000）Stake 999999 → 輸入框維持 999999（原行為），2 注 Total 10000；先改 Stake 再加第 3 注 → Total 15000（每注 5000，修改前這注不會被擋）
+  - 編譯：`vite build --mode dev.ph.tc` 成功（sandbox 讀不到 .env，只驗證編譯）
+  - 未測：手機寬度的購物車抽屜（Chrome 視窗是全螢幕，無法縮小）；沒有實際送出注單，送單 payload 的 betAmount 沒有從 Network 確認
+  - console：未檢查
+  - code review：subagent review，沒有會讓超過上限的金額送到後端的問題；它指出摘要的 maxBet 來源有誤（注單有 playStyle 但沒有 maxBet 時用到目前玩法的上限），已在這個 commit 修正
+- 截圖：無
+- 未修／待確認：
+  - 中：摘要 Stake 欄（目前玩法的 maxBet）跟購物車批次欄（購物車裡最大的 maxBet）上限不同，又共用同一個 stake。同一個 game 裡玩法的 maxBet 不同時，可能把其他玩法的注壓低；切換玩法後 Stake 欄不會重新夾（只影響顯示，送單仍有夾）。Lao Lotto 同一個 game 內的玩法 maxBet 相同，所以沒重現。
+  - 低：FanTan / Keno Combinations 的批次欄本身不擋（原本就這樣，每注有夾）。
+  - 低：手機 Keno Pick 的 Stake 欄現在會夾在 maxBet，桌機不夾，兩邊行為不同（送單都有夾）。
+  - 低（原本就有）：購物車 +/- 會有浮點誤差（2.2 − 1 = 1.2000000000000002，會送出、後端回 BET_AMOUNT_INVALID）；Total Amount 會顯示 19999.989999999998。
+  - 低（原本就有）：`clampBetAmount(x, null)` 會回 0，Keno / FanTan 的玩法沒有 maxBet 時金額變 0。
+  - 待做：非 PH 版的 maxBet 限制另外處理（見記憶 non-ph-maxbet-limit-pending）。
+
+## 67c4462 fix: [IB-280] block single bets with invalid entries and list them
+- 日期：2026-12-17
+- 改了什麼：
+  - Single 輸入只要有任何不合法號碼就整批擋下（PM 選項 A），不再默默略過；提示「Please fix N invalid number(s) before confirming.」並列出不合法字串（重複的只列一次，最多 5 筆，超過用「…」，單筆超過 20 字截斷）。沿用既有 i18n key `single-bet-invalid-entries`，沒有新增 key。
+  - PC：提示顯示在投注摘要上方（bet-summary.vue），Confirm / 確認選取 disabled；輸入框下方的提示在 PC 隱藏。
+  - 手機（≤768px）：提示顯示在輸入框下方（single-bet-input.vue）；抽屜的 Buy Now 變淡（新 class `bet-cart__action--blocked`，仍可點），點了跳 toast（含不合法字串），不開確認彈窗。PC 購物車同樣處理（Single 在 PC 不會出現購物車）。
+  - `submitPhBet` 也加同樣的擋單。
+  - 01-31 配對玩法（PH 2D Lotto Exact 2D Single）：改成逐一解析每個 token，接受 `0102`、`01+02`、`01.02`、`01-02`、`1+2`，兩個號碼都要 01–31；移除舊的「整段文字抽數字兩兩配對」（`01 02` 以前會配成一注，現在擋下）。送出的 combination 仍是 `0102`。
+  - Advance：列出不合法的片段 / token（含沒有 `@` 的號碼、金額不合法或超過 maxBet 的整段）。
+  - helpers.js 新增 `formatInvalidEntriesPreview`；useBetPlace 匯出 `singleInvalidCount` / `singleInvalidEntries`，`singleSelectionData` 帶 `invalidCount` / `invalidEntries`，index.vue 的 cart selection 也帶上。
+- 影響範圍：PH 所有彩種的 Single 玩法（Normal / Advance、上傳檔案）、PC 投注摘要、手機購物車抽屜。Regular / Multiple / Keno / FanTan 的 invalidCount 固定 0，行為不應改變。
+- 測試結果：
+  - 環境：localhost:5555（dev.ph.tc），Playwright；PC 1440、mobile 393×852；Lao Lotto 4D、PH 2D Lotto；`vite build --mode dev.ph.tc` 每次修改後都成功
+  - 手機 Lao 4D Single `123a 5678` → 輸入框下方顯示提示；抽屜 Buy Now 變淡，點了跳 toast，確認彈窗沒開
+  - 手機合法 `1234 5678` → 確認彈窗 EXACT 4D、2 注（按 Cancel，沒有送單）
+  - 不合法字串預覽（Lao 4D）：7 筆不重複 → `12a, 12#, 123, 99999, 1a2b …`；重複的 `12a` 只算一次；長 token 截成 `12345678901234567890…`
+  - Advance：`1234 5678@200`（超過 maxBet）整段列出；少 `@` 列出 `5678`
+  - 手機抽屜 toast：「Please fix 7 invalid number(s) before confirming. 12a, 12#, 123, 99999, 1a2b …」
+  - PH 2D 配對 Normal：`0102 3031`、`0102,3031`、`01+02;30+31`、`01.02 30.31` → 2 注；`1+2` → 1 注；`0102 0102` → 1 注（去重）
+  - PH 2D 配對擋下：`01 02 03`（列 01, 02, 03）、`01023`、`01a02`、`0102@5`、`0132`、`0002`、`1 2`
+  - PH 2D 配對 `-`（手機）：`01-02 30-31` → 2 注；`1-2` → 1 注；`01-32`、`01-02-03` 擋下；`01- 02` → 2 筆不合法（`01-, 02`）；`01 02` → 2 筆不合法
+  - PH 2D 配對 Advance：合法片段 OK；`0132@1` 擋下；`0102@5` 後面接 `03` 擋下
+  - PC 版面（Lao 4D, 1440）：輸入區右欄固定 220px、不再左右跳；提示在投注摘要上方，摘要那排第一次出現提示時往下 55px（897→952），之後輸入再長都不動；不合法時 Confirm disabled、合法時可按
+  - 回歸：Lao 4D 在配對重構後結果不變；Regular 4D 購物車 Buy Now 正常（Chrome，早前）
+  - console：0 errors
+  - code review：subagent review，無 high。subagent 用 node 跑解析邏輯：配對各寫法、4D/3D/2D、Keno/FanTan invalidCount=0、三個擋單點都通過；發現項列在下方
+- 截圖：
+  - fix-IB-Bugs/ib280-desktop-warning-above-summary.jpg（PC 新位置）
+  - fix-IB-Bugs/ib280-mobile-inline-warning.jpg、ib280-mobile-inline-warning-scrolled.jpg
+  - fix-IB-Bugs/ib280-mobile-drawer-buy-now-toast.jpg、ib280-mobile-drawer-invalid-entries-toast.jpg、ib280-mobile-drawer-valid-confirm-popup.jpg
+  - fix-IB-Bugs/ib280-mobile-ph2d-dash-pair.jpg
+  - 舊版（PC 提示在輸入框下方，已改掉）：ib280-desktop-invalid-entries-preview.jpg、ib280-ph2d-pair-invalid-entries.jpg、ib280-mobile-drawer-buy-now-disabled.jpg（加 blocked class 前）
+- 未修／待確認：
+  - 中（只有手機）：抽屜刪掉一筆時 `removeSingleCombination`（useBetPlace.js）只用合法號碼重組輸入框，不合法字串被清掉、提示消失，之後可以送出。例：`0102 abc 0304` 刪 `01-02` → 只剩 `03-04`。修法：刪除時保留不合法字串。未修。
+  - 低（未實測能否進入）：Regular 選了號碼再切 Single 輸入不合法號碼，購物車用 Regular 的 selection，Buy Now 不變淡，按了不跳提示也不送出。
+  - 低（IB-528 留下）：只換 maxBet、玩法 key 沒變時，invalidCount 要等下次打字才更新。
+  - 低：Advance 打錯時筆數 / 預覽不直觀（`123 @ 5` 算 3 筆；`0102@5.5` 預覽 `.5`）；兩個前 20 字相同的長字串截斷後看起來一樣。
+  - 待 PM：Advance 同號碼不同金額（`1234@1`、`1234@2`）會默默只留最後一筆。
+  - 行為改變要告知 PM/QA：01-31 配對 `01 02` 這種空白配對現在會擋；placeholder 沒寫 `-` 寫法（4 個語系）。
+  - 未驗證：實際送單 payload（Network）；3D / 6D 及其他彩種的 Single。
+  - Jira 未回覆（ericchin 問進度、PM 選 A 的決定）。
+
+## 900c190 fix: [IB-624] show Stock 1D Position as Tens / Ones in ticket detail
+- 日期：2026-12-23
+- 改了什麼：
+  - PH 模式 Ticket Detail 的 1D Position：Stock 彩種（`TWO_DIGIT_STOCK_LABELS` 名單內或代碼以 `_STOCK` 結尾）位置名稱改成 Tens / Ones（`0,x`＝Tens、`1,x`＝Ones，跟下注頁、結算一致）；其他非 PH 彩種維持 Thousands / Hundreds / Tens / Ones。
+  - `src/constants/ph/playStyleMapping.js` 新增 `getPhModeOneDigitPositionLabels(lotteryCode)`；`src/views/ticket/detail/card.vue` 改用它。
+  - 括號內的位置名稱改成經過 `t()` 翻譯（原本 PH 分支直接印英文）。
+  - 只用注單的 `lotteryCode` 判斷，不另外打 API（注單沒有 lotteryCategory、playStyleResList）。
+- 影響範圍：只有 PH 模式 Ticket Detail 的 1D_POSITION、BSOE 玩法名稱括號。PH 自家彩種仍是 1st、2nd…，但非英文語系下會翻譯（例：th「ตำแหน่งที่ 1」）。非 PH 模式、其他玩法、下注頁不變。
+- 測試結果：
+  - 環境：localhost:5555（dev.ph.tc，接 staging PH），Playwright，PC；語系 en 與 lo
+  - SET Index #24840（`0,2`、`1,3`）→ Position (Tens) / Position (Ones)，getLotteryDetailByPeriod 0 次
+  - Nikkei Afternoon #24843（`0,4`、`1,5`）→ Position (Tens) / Position (Ones)；lo 語系 → ຕຳແໜ່ງ (ສິບ) / (ໜ່ວຍ)
+  - India Stock #24842（`0,4`）→ Position (Tens)
+  - 函式代入：staging 11 個有 1D Position 的 Stock 代碼＋EGYPT_STOCK → Tens/Ones；LAOS_LOTTO、TAIWAN_4D_LOTTO、SG_POOLS、MAGNUM、TOTO、DAMACAI → Thousands/Hundreds/Tens/Ones；null、undefined 不報錯
+  - staging PH 40 個彩種中，非 PH 彩種有 1D Position 的只有 Stock 和 4D 外部彩種，沒有 3D / 6D
+  - 回歸：PH 3D TU 3M #24838 → Exact 1D (1st/2nd/3rd) 不變；Dow Jones 2D #24839 → Exact First 2D 不變
+  - console：0 errors
+  - code review：subagent 兩輪。第一輪針對先前「打 getLotteryDetailByPeriod」的版本，指出空 playStyleResList／彩種被關時 4D 外部彩會退步，因此改成依代碼對照；第二輪（本版）無 important
+  - 未驗證：4D 外部彩種只測函式、沒有實際注單；QA 帳號的 #24827–#24832 看不到；沒跑 `pnpm build`
+- 截圖：無
+- 未修／待確認：
+  - 高（另案，非本 commit）：PH 2D 1D Exact 的 Normal 版面送單位置一律是 0（2nd zone 也送 `0,xx`），Regular 正確。原因：Normal 的號碼沒有 positionLabel，index.vue 的 isOneDigitExactRegular 只認 1D_POSITION，送單用注區原始資料，getPositionIndex 找不到就回 0。只讀程式碼、未實測；程式碼已在 main，線上可能有被當 1st 結算的單。
+  - 中（既有）：PH 2D 1D Exact 的明細號碼欄顯示原始「0,04」，玩法名稱沒有位置。
+  - 中（既有）：Ticket Detail 的 getBetDetail 沒有 try/catch，網路錯誤／逾時會一直轉圈。
+  - 低（既有）：PH 下注頁 Close / Half payout 表的 1D_POSITION 顯示原始 `0,4`。
+  - 低：之後若非 PH 的 3D / 2D / 6D 彩種開 1D Position，要同步更新 getPhModeOneDigitPositionLabels（目前非 Stock 一律四位數）。
+  - 告知 QA：PH 自家彩種在 th / lo / my 的明細括號會從「1st」變成翻譯文字。
+
+## 8fd3779 fix: send and show 1D position correctly in PH 2D Exact and close table
+- 日期：2026-12-23
+- 改了什麼：
+  - PH 2D 1D Exact（Normal）送單：2nd zone 原本也送成 `0,xx`（位置 0），`useBetPlace.js` 的 Normal 號碼補上 `positionLabel`，跟 Regular 一致 → 1st 送 `0,xx`、2nd 送 `1,xx`。
+  - Ticket Detail（`card.vue`）：1D_EXACT 也照「位置,號碼」解析，原本號碼欄顯示整串 `0,07`、玩法名稱沒有位置 → 現在「07 | Exact 1D (1st)」。
+  - Closed / Payout Half 表（`closed-number/index.vue`）：PH 模式的 1D_POSITION、1D_EXACT 用該彩種的位置名稱顯示（「Tens 4」「1st 07」），原本是原始 `0,4`。
+  - 下注頁（`ph/index.vue`）：`getPositionIndex` 對不到位置時不再默默回 0，改回 -1；`submitPhBet` 只要有任何一注（1D Exact、1D Position、BSOE）對不到位置就整批擋下，跳 `bet-position-missing` 錯誤並在 console 印出那幾注；不會只送其他注。
+  - 新增 i18n key `bet-position-missing`（en / th / lo / my，非英文為自行翻譯）。
+- 影響範圍：PH 模式下注頁的 1D Exact（PH 2D、TU 系列同路徑）、1D Position、BSOE 送單；Ticket Detail 的 1D_EXACT；Closed / Payout Half 表的 1D_POSITION、1D_EXACT。其他玩法的 betContent、BSOE 在表格的顯示、非 PH 模式不變。
+- 測試結果：
+  - 環境：localhost:5555（dev.ph.tc，接 staging PH），Playwright，PC；語系 en、th、lo
+  - 送單一律用 Playwright 攔截 `/bet` 並 abort；每輪先送空請求到 `lotteryPeriod/bet`、`winlott/bet` 確認兩個都被攔才操作
+  - 修正前重現：PH_2D_LOTTO Normal 1st 07、2nd 12 → `0,07`、`0,12`
+  - PH_2D_LOTTO Normal 1st 07、2nd 12 → `1D_EXACT 0,07`、`1D_EXACT 1,12`；另測 `0,03`/`1,28`/`1,30`；Lucky Number `0,08`/`1,01`
+  - PH_2D_LOTTO Regular（購物車 Buy Now）→ `0,07`、`1,12`
+  - NIKKEI_NOON_STOCK 1D Position Tens 4、Ones 7 → `1D_POSITION 0,4`、`1D_POSITION 1,7`
+  - 擋單：暫時拿掉 Normal 的 positionLabel → 0 個 bet 請求，跳出「Unable to identify the bet position. Please clear and reselect your numbers.」，確認視窗保留，console 印 `[submitPhBet] bet position not found`；之後已還原
+  - lo 語系 `$t('bet-position-missing')` → 寮文譯文
+  - Ticket Detail（mock getBetDetail）：`0,07` → 「07 | Exact 1D (1st)」、`1,12` → 「12 | Exact 1D (2nd)」、TU_1M `1,30` → 2nd；th →「07 | 1 ตัวตรง (ตำแหน่งที่ 1)」
+  - Closed / Payout Half 表（mock listHotNumber）：Nikkei「Position | Tens 4 | Ones 7」；PH 2D「Exact 1D | 1st 07, 2nd 12」；Magnum「Thousands 1, Tens 5 | Ones 9」；PH 3D(th)「ตำแหน่งที่ 1 1, ตำแหน่งที่ 3 5」；超出範圍的 `3,9` 顯示原始值
+  - 回歸：1D_ANY「05 | Any 1D」、2D_EXACT「07,12 | Exact 2D」不變；BSOE 表格「2nd Big」不變；真實注單明細不變
+  - console：無新錯誤（擋單時的 console.error 是刻意的）
+  - code review：未做
+- 截圖：無（擋單畫面在 worktree 的 .playwright-mcp/block-en.png，未另存）
+- 未修／待確認：
+  - 高：線上已用 Normal 下的 2nd zone 注單送的是 `0,xx`，可能被當 1st 結算，要後端查（程式碼已在 main）。
+  - 中：`bet-position-missing` 的 th / lo / my 為自行翻譯，請 PM 確認。
+  - 低：非 PH 版 Stock 1D_POSITION 前綴 0＝Thousand 是否跟後端一致，未確認。
+  - 低（觀察，未查）：Nikkei 1D 分頁顯示「Position / Random / Random」，兩個 Random。
+  - 測試意外：12/23 第一次驗證時攔截 pattern 寫成 placeBet 沒命中，在 staging JJ_TT 真的下了 #24849（PH_2D_LOTTO，`0,07`/`1,12` 各 1 THB），未取消。
+  - TU 系列只走同一條程式路徑，沒實測；沒跑 `pnpm build`。
