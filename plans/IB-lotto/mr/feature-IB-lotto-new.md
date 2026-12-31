@@ -265,3 +265,86 @@
   - 低：單上 PH 2D/3D/4D/6D Lotto 的 lottopcso／3dresulttoday 連結未加（這些規則原本沒有結果段落，需新文案；加的話 Turbo 會經 `createPhTurboRule` 繼承，要排除）
   - 低：KOREA 網址照單保留 `#1be3686e…` hash，疑似來源網站殘留
   - nit：`src/i18n/locales/th.js` 舊 key `'หุ้นอียิปต์'`（未被引用）仍有 Bloomberg EGX30 連結，未動
+
+## 50240f7 feat: [IB-621] keep result balls rolling on home cards and PH header until latest draw is pulled
+- 日期：2026-12-30
+- 改了什麼：
+  - 首頁卡片、手機選單：列表項目帶 `isLatestResultPending`（WS PENDING_RESULT 換期時設；PENDING_SETTLE 後或重新連上後拉回的同一期移除；同一期重複的 next 回應沿用原值；API 寫入不帶），有 flag 就繼續滾球（`isResultDrawing`）
+  - `useLotteryListPeriodWs.ts`：WS 連上或訂閱剛建立時，帶 flag 且沒過期的期號各用 WS 再要一次（reason reconnect）；同一期 10 秒內才要過就排計時器等去重時間過了再送，flag 已移除就不送（避免換期到 PENDING_SETTLE 空窗內提早清掉 flag，連遊戲頁一起閃舊號碼）
+  - `lotteryPeriodWs.ts`：新增 `getLotteryDetailRetryDelay`
+  - `lottery.js`：`applyLotteryPeriodToCategories(data, view, { fromWs, latestPulled })`；`hydrateLotteryDetailFromListItem` 不把列表 flag 帶進 lotteryDetail
+  - 遊戲頁 header：PH 2D～6D 上一期號碼在等開獎倒數或 flag 在時滾球（`isKenoResultPending` 改名 `isLatestResultPending`，與 KENO 開獎列共用），補 18px 滾球樣式
+  - docs：lottery-data-update-flow.md 4.1、ws-connection-flow.md 5.1／7
+- 影響範圍：WS 名單內彩種的首頁卡片、手機選單、遊戲頁 header（PH 2D～6D、KENO）。KENO 卡片依決定不滾（BaseLotteryNumber KENO 分支在 rolling 前）；BEIJING／NZ KENO 不排除（沒推 nextLotteryPeriodId 就不觸發）。API 模式彩種不變
+- 測試結果：
+  - 環境：localhost:5555，PH mode，staging，Playwright；PC 1440／手機 390；PH_2D／PH_3D／TU_1M_KENO（1 分鐘）、SLOVAKIA_KENO；記錄所有 STOMP SEND／SUBSCRIBE 訊框
+  - 首頁卡片 PH 2D／3D 正常換期：封盤滾球 → 換期帶 flag 繼續滾 → 約 1.4 秒後 PENDING_SETTLE 拉回停止、顯示新號碼（-889 → -890），中間不閃舊號碼
+  - 手機選單 PH 3D：換期帶 flag 持續滾，0.6 秒後拉回停止，顯示新號碼 060
+  - 遊戲頁 header PH 2D（PC）：55.07 封盤滾 → 00.53 設 flag → 01.95 換期仍滾 → 03.27 拉回停止（-891）；手機 390 滾球顯示正常
+  - 切背景 6 秒漏掉 PENDING_SETTLE：回前景重新連上只送 1 次，0.4 秒後停止、顯示 -958
+  - 遊戲頁剛換期就打開選單（列表已帶 flag、選單關 0.35 秒再開，PENDING_SETTLE 前）：沒有提早送出，遊戲頁 header 滾到 PENDING_SETTLE 拉回（-954）才停；10 秒計時器到期時 flag 已移除，未送
+  - 剛換期就進另一支彩遊戲頁、5 秒後回首頁：回首頁時列表 API 重抓（已是新資料）1.4 秒後清掉 flag（-956），計時器到期未送
+  - 同上但在瀏覽器停掉列表 API，只剩 WS 計時器：換期請求後 10 秒（11.127）送出 1 次，0.2 秒後停止、顯示 -957
+  - store 規則 9 項（直接呼叫）：換期才設、同一期重複 next 沿用、比手上舊不換、settle／reconnect 移除、reconnect 換期不設、API 寫入不帶、hydrate 排除 flag，全部 PASS
+  - SLOVAKIA_KENO：換期後 flag 留 38 秒，PENDING_SETTLE 到了才清（-474；後端現在有推 SLOVAKIA 的 PENDING_SETTLE）
+  - 回歸：首頁卡片換期正常；遊戲頁 KENO 開獎列沿用同一個 computed
+  - console：無新錯誤（見待確認的 Subscription not found，非本次造成）
+  - build：vite build（mode ib620check）通過
+  - code review：subagent review 3 輪。第 1 輪 M1（快速離開首頁再回來被 10 秒去重擋、滾到下一期）→ 先改 force；第 2 輪指出 force 會在換期到 PENDING_SETTLE 空窗提早清掉 flag（含遊戲頁）→ 改成延後補拉；第 3 輪無 high／medium
+  - 12/31 追加 首頁 PH Turbo 切背景再回來（localhost:5555，PC 1440，12 支 PH Turbo；模擬隱藏頁面，凍結用 Debugger.pause 暫停 JS；時間以開獎為 0 秒，每情境回來後觀察 25 秒）：
+    - A 開獎前 15s 切背景、開獎後 20s 回來：回來 1 秒內停止滾動、號碼最新
+    - B 開獎前 15s 切背景、開獎後 0.3s 回來：3 秒內停止滾動、號碼最新
+    - C 開獎前 15s 切背景、開獎後 1.5s 回來：1 秒內停止滾動、號碼最新
+    - D 換期一到就切背景、0.3s 後回來：12 支中 7 支（3D／4D 的 1M、3M、5M 與 6D_TU_1M）停在上一期號碼（例 PH_3D_TU_1M 3.77s WS 拉回 -736，4.12s listLottery 回來蓋回 -735）→ 見未修
+    - E 換期一到就切背景、開獎後 15s 回來：1.3 秒內停止滾動、號碼最新
+    - F 對照 開獎後 20s 切背景、40s 回來：正常（觀察窗口碰到下一期開獎，結束時新號碼尚未回來，紀錄 64.9s 已拉回）
+    - G 開獎前 15s 切背景、75s 後回來（漏兩次開獎）：2.5 秒內停止滾動、號碼最新
+    - H／I／J 同 A／E／B 加凍結：2.2 秒內停止滾動、號碼最新
+    - 沒有任何情境一直滾
+- 截圖：mr/feature-IB-lotto-new/ib621-header-pc-rolling.png、ib621-header-pc-result.png、ib621-header-m-rolling.png
+- 未修／待確認：
+  - 中（既有，IB-476 d495a1c 起，staging 也有）：開獎後 1～4 秒內回前景，重連補抓的 listLottery（refreshLotteryCategoryPeriods）同一期整筆覆蓋，比 PENDING_SETTLE 拉回的新號碼晚回時會蓋回上一期號碼、連 flag 一起拿掉，整期顯示舊號碼（12/31 實測 D）。修法方向：同一期保留較新的 previousPeriod 與 flag，待決定
+  - 待確認：線上回報「彩球一直滾」在 5555 切背景各情境未重現；staging 無 IB-621，卡片滾動規則不同，未對 staging 版本實測
+  - 低：補拉的等待從「這期最後一次被要求」起算，不是從換期起算；後端回 next 很慢（約 9 秒）、或 flag 來自別的分頁要的回應時，補拉仍可能落在 PENDING_SETTLE 前，提早清 flag。WS 剛好在換期後 1.5 秒內重連也會（遊戲頁原本就這樣）
+  - 低：首頁和選單同時開著時各有一個計時器，第二個幾乎都是空跑；系統時鐘往回跳時去重和計時器會等很久（去重部分原本就有）
+  - 未測：同一支彩出現在多個分類（收藏／熱門）時每一份都寫入——目前這些分類是空的，只做程式確認
+  - 既有問題（非本次造成）：進遊戲頁時 useGamePeriodWs 會先訂上一支彩的 topic、1ms 後取消，偶爾出現 STOMP「Subscription not found T_sub-xxx」（RabbitMQ 還沒登記好就收到取消），未重現、未修
+  - 既有：遊戲頁 header 滾球時旁邊期號仍是上一期；KENO 卡片不滾（決定維持）
+
+## e45caee feat: [IB-632] switch Thai Fast periods over WS
+- 日期：2026-12-31
+- 改了什麼：
+  - 快速泰彩（THAI_FAST_30S／1M／90S）加入 WS 換期彩種（`WS_PERIOD_LOTTERY_CODES`，此項為 Jack 自己加的）。後端對快速泰彩只推 PENDING_SETTLE、COMPLETED，沒有 PENDING_RESULT
+  - 遊戲頁：WS 模式下投注倒數歸零就用 WS 要下一期（`requestLotteryDetail`），結果條在 flag（isLatestResultPending）還在時繼續滾，拉回新號碼才停
+  - 首頁卡片、手機選單：快速泰彩換期計時器 WS 模式下延到 drawTime + 10 秒才退回打 API（`getThaiFastCatchUpAt`），列表已是更新的一期就不打（`hasNewerListPeriod`，store 新增）
+  - 首頁卡片 WS 模式：封盤到換期之間反灰、滾球、顯示「Awaiting Draw 00:00:0X」開獎倒數（`isLotteryDisplayActive`、`getLotteryLabel` 改動，選單的時間文字跟著變）；本機時間比伺服器慢時新一期先是 NEXT，也照樣開投注倒數、不反灰（review 第 1 點修正）
+  - 文件：`docs/lottery-data-update-flow.md`、`docs/ws-connection-flow.md` 補快速泰彩 WS 流程與實測
+- 影響範圍：遊戲頁、首頁卡片、手機選單／電腦版選單面板的快速泰彩。其他彩種（含 PH 模式）不能變；沒有 WS（API 模式）的快速泰彩行為不能變
+- 測試結果：
+  - 環境：http://localhost:5174（非 PH 泰彩模式、staging 後端、已登入），PC 1440、手機 390
+  - WS 推播確認：快速泰彩只收到 PENDING_SETTLE（drawTime 後 0.4–2 秒，已帶開獎結果與 nextLotteryPeriodId）和 COMPLETED（約 7 秒），沒有 PENDING_RESULT
+  - 遊戲頁 THAI_FAST_30S：倒數歸零 +0.08 秒送出 WS 要下一期 → +0.22 回來 → +1.00 換期可下注、結果條持續滾 → +1.78 PENDING_SETTLE → +1.93 拉回新號碼停滾，沒閃舊號碼；改之前開獎到可下注 1.17～2.97 秒
+  - 首頁卡片 WS 正常 70 秒：0 次換期 API，開獎後 0.6–2 秒換期
+  - 拔掉 1M 的訂閱：drawTime + 10.22 秒退回打 API 換期
+  - 遊戲頁切背景 70 秒再回來：1.1 秒跳到最新一期並帶新開獎
+  - WS 斷線：遊戲頁、首頁照原本 API 方式換期（開獎後 1 秒打 `getLatestLotteryPeriod`，有時拿回舊期，2 秒後重試才拿到新期，原本就有）
+  - 首頁卡片 WS 模式：封盤 → 灰底＋滾球＋「Awaiting Draw 00:00:02 → 01 → 00」→ 換期恢復亮、新號碼；30S 和 1M 同時封盤兩張都正常
+  - 首頁卡片 WS 斷線：全程亮著、停在 00:00:00、沒有 Awaiting Draw；開獎後補抓拿到舊期時滾約 2 秒（原本行為）
+  - 電腦版選單面板：封盤後時間文字也顯示「Awaiting Draw 00:00:02 → 01 → 00」，換期後回到下一期倒數
+  - 模擬 NEXT（betStartTime 在未來）的快速泰彩：`isLotteryDisplayActive` 為 true（不反灰）
+  - 回歸：首頁 38 張非快速泰彩卡片 `isLotteryDisplayActive` 結果都等於「狀態是 START_BETTING」，跟改之前一致
+  - build：`vite build --mode ib620check` 通過
+  - console：無新錯誤
+  - code review：subagent review，結論不影響其他彩種（逐一確認共用函式在非快速泰彩、PH、API 模式下等價）；第 1 點（low-medium，時間慢時整期反灰）已修並實測，其餘見下
+- 截圖：
+  - mr/feature-IB-lotto-new/ib632-home-card-rolling.png（首頁卡片滾球）
+  - mr/feature-IB-lotto-new/ib632-home-card-result.png（換期後新號碼）
+  - mr/feature-IB-lotto-new/ib632-home-card-awaiting.png（PC Awaiting Draw）
+  - mr/feature-IB-lotto-new/ib632-home-card-awaiting-m.png（手機 390 Awaiting Draw，文字換兩行）
+  - mr/feature-IB-lotto-new/ib632-home-card-grey.png（封盤反灰）
+- 未修／待確認：
+  - 低：`hasNewerListPeriod` 看全部分類，回前景某個分類重抓失敗時，該分類卡片的 +10 秒 API 補抓會被擋，要等下一次 PENDING_SETTLE（約一期）才恢復
+  - 低：選單關閉或封盤時會停掉共用物件上的倒數計時器（原本就有，所有彩種都一樣），卡片的開獎倒數文字可能停住到換期（約 2 秒內）
+  - 低：一期中間 WS 斷線，已排好的補抓仍是 drawTime + 10 秒（API 模式本該 +1 秒）
+  - 低：封盤後倒數每秒才跳，Awaiting Draw／反灰最多晚 1 秒出現，看不到 03
+  - 待確認：手機 390 寬滾球＋「Awaiting Draw」會換兩行；選單時間文字反灰沒實際看畫面；泰彩模式選單沒有號碼，選單滾球沒做（需要的話是設計變更）
